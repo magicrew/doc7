@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/net/html/charset"
 )
 
 const (
@@ -61,7 +63,7 @@ type parserState struct {
 	assetCount     int
 }
 
-var headerDecoder = &mime.WordDecoder{}
+var headerDecoder = &mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
 
 func Open(inputPath string) (Message, error) {
 	return openMIME(inputPath, "EML", "doc7-eml-", "email.html")

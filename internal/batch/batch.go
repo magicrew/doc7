@@ -237,7 +237,11 @@ func matchesNativeGeneration(input detect.Input, manifest extract.Manifest, outp
 		return false
 	}
 	for _, page := range manifest.Pages {
-		meta, ok := readPageMeta(page.MetaPath)
+		metaPath, ok := artifactPath(outputDir, page.MetaPath)
+		if !ok {
+			return false
+		}
+		meta, ok := readPageMeta(metaPath)
 		if !ok || meta.Status != extract.StatusSuccess || meta.Model == "" {
 			return false
 		}
@@ -310,7 +314,11 @@ func matchesGeneration(input detect.Input, manifest extract.Manifest, outputDir 
 		return false
 	}
 	for _, page := range manifest.Pages {
-		meta, ok := readPageMeta(page.MetaPath)
+		metaPath, ok := artifactPath(outputDir, page.MetaPath)
+		if !ok {
+			return false
+		}
+		meta, ok := readPageMeta(metaPath)
 		if !ok || meta.Status != extract.StatusSuccess {
 			return false
 		}

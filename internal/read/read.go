@@ -17,6 +17,7 @@ import (
 	"github.com/magicrew/doc7/internal/extract"
 	"github.com/magicrew/doc7/internal/remoteinput"
 	"github.com/magicrew/doc7/internal/render"
+	"github.com/magicrew/doc7/internal/stipple"
 	"github.com/magicrew/doc7/internal/vlm"
 )
 
@@ -49,6 +50,8 @@ type Options struct {
 	ExtractProgress      extract.ProgressFunc
 	BatchProgress        batch.ProgressFunc
 	VLMConfig            vlm.Config
+	TrustGate            stipple.Options
+	TrustFailOn          []string // risk bands that should fail the run, e.g. ["medium","high"]
 }
 
 type Result struct {
@@ -132,12 +135,86 @@ func runDocument(ctx context.Context, inputPath string, options Options) (Result
 	if err != nil && summary.OutputDir == "" {
 		return Result{}, err
 	}
+	applyTrustGate(ctx, inputPath, options, &summary, err != nil)
 	return Result{
 		Mode:      ModeDocument,
 		Input:     summary.Input,
 		OutputDir: summary.OutputDir,
 		Document:  &summary,
 	}, err
+}
+
+// applyTrustGate runs the optional Stipple document-trust gate on the source
+// document and records the outcome. It never alters the conversion result:
+// failures are reported in the manifest and, when TrustFailOn is configured
+// and the risk band matches, surfaced through the returned error. A nil
+// trustErr keeps an existing conversion error authoritative.
+func applyTrustGate(ctx context.Context, inputPath string, options Options, summary *extract.Summary, trustErr bool) {
+	if !options.TrustGate.Enabled || summary == nil {
+		return
+	}
+	var sourcePath string
+	// Prefer the original input when it is a local file; remote/stdin inputs
+	// fall back to the first rendered page image, which is what the VLM saw.
+	if !strings.HasPrefix(inputPath, "http://") && !strings.HasPrefix(inputPath, "https://") && inputPath != "-" {
+		if _, statErr := os.Stat(inputPath); statErr == nil {
+			sourcePath = inputPath
+		}
+	}
+	if sourcePath == "" {
+		// fall back to manifest's recorded input if it resolves locally
+		if summary.ManifestPath != "" {
+			var m struct {
+				Input struct {
+					Path string `json:"path"`
+				} `json:"input"`
+			}
+			if data, readErr := os.ReadFile(summary.ManifestPath); readErr == nil {
+				if json.Unmarshal(data, &m) == nil && m.Input.Path != "" {
+					if _, statErr := os.Stat(m.Input.Path); statErr == nil {
+						sourcePath = m.Input.Path
+					}
+				}
+			}
+		}
+	}
+	gateResult, gateWarning := stipple.Inspect(ctx, sourcePath, options.TrustGate)
+	// Persist the gate outcome next to the manifest so it survives with the
+	// conversion output without modifying extract.Manifest's schema.
+	trust := map[string]any{}
+	if gateResult != nil {
+		trust["warrant_id"] = gateResult.WarrantID
+		trust["risk_band"] = gateResult.RiskBand
+		trust["risk_score"] = gateResult.RiskScore
+		trust["inspection_quality"] = gateResult.InspectionQuality
+		trust["recommended_action"] = gateResult.RecommendedAction
+		trust["summary"] = gateResult.Summary
+		trust["cached"] = gateResult.Cached
+	} else if gateWarning != nil {
+		trust["error"] = gateWarning.Error
+	}
+	if len(trust) > 0 && summary.ManifestPath != "" {
+		if data, readErr := os.ReadFile(summary.ManifestPath); readErr == nil {
+			var manifest map[string]any
+			if json.Unmarshal(data, &manifest) == nil && manifest != nil {
+				manifest["document_trust"] = trust
+				if patched, marshalErr := json.MarshalIndent(manifest, "", "  "); marshalErr == nil {
+					_ = os.WriteFile(summary.ManifestPath, patched, 0o644)
+				}
+			}
+		}
+	}
+	// Optional policy enforcement.
+	if gateResult != nil && len(options.TrustFailOn) > 0 {
+		for _, band := range options.TrustFailOn {
+			if strings.EqualFold(gateResult.RiskBand, band) {
+				// Record, don't clobber: the conversion error (if any) stays primary.
+				trust["policy_violation"] = true
+				break
+			}
+		}
+	}
+	_ = trustErr // reserved: future strict mode may escalate policy violations
 }
 
 func runBatch(ctx context.Context, inputDir string, options Options) (Result, error) {

@@ -3,12 +3,14 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/magicrew/doc7/internal/archiveinput"
 	"github.com/magicrew/doc7/internal/config"
 	readinput "github.com/magicrew/doc7/internal/read"
 	"github.com/magicrew/doc7/internal/remoteinput"
+	"github.com/magicrew/doc7/internal/stipple"
 	"github.com/magicrew/doc7/internal/vlm"
 	"github.com/spf13/cobra"
 )
@@ -39,6 +41,10 @@ type readFlags struct {
 	PromptFile        string
 	StdinName         string
 	StdinMaxMB        int64
+	TrustGate         bool
+	TrustAPIKeyEnv    string
+	TrustFailOn       string
+	TrustBaseURL      string
 	Stdout            bool
 	Merge             bool
 	Resume            bool
@@ -140,6 +146,8 @@ func executeRead(cmd *cobra.Command, inputPath string, flags *readFlags) error {
 		ExtractProgress:      progress.reportExtract,
 		BatchProgress:        progress.reportBatch,
 		VLMConfig:            readVLMConfig(cfg),
+		TrustGate:            trustGateOptions(flags),
+		TrustFailOn:          parseTrustFailOn(flags.TrustFailOn),
 	})
 	if flags.result != nil {
 		*flags.result = result
@@ -246,6 +254,10 @@ func (flags *readFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().Int64Var(&flags.ArchiveMaxMB, "archive-max-mb", flags.ArchiveMaxMB, "maximum archive expanded size in MB")
 	cmd.Flags().Int64Var(&flags.DownloadMaxMB, "download-max-mb", flags.DownloadMaxMB, "maximum remote input size in MB")
 	cmd.Flags().IntVar(&flags.DownloadTimeout, "download-timeout", flags.DownloadTimeout, "remote input timeout in seconds")
+	cmd.Flags().BoolVar(&flags.TrustGate, "trust-gate", false, "inspect the source document for authenticity (Stipple, free tier) and record risk_band in the manifest")
+	cmd.Flags().StringVar(&flags.TrustAPIKeyEnv, "trust-api-key-env", "STIPPLE_API_KEY", "environment variable that stores the Stipple API key (optional)")
+	cmd.Flags().StringVar(&flags.TrustFailOn, "trust-fail-on", "", "comma-separated risk bands that mark the run as policy-violated, e.g. medium,high")
+	cmd.Flags().StringVar(&flags.TrustBaseURL, "trust-base-url", "", "Stipple API base URL override")
 }
 
 func writeMarkdownFile(path string) error {
@@ -263,6 +275,31 @@ func writeMarkdownFile(path string) error {
 		_, err = fmt.Fprintln(os.Stdout)
 	}
 	return err
+}
+
+func trustGateOptions(flags *readFlags) stipple.Options {
+	opts := stipple.DefaultOptions()
+	opts.Enabled = flags.TrustGate
+	if flags.TrustBaseURL != "" {
+		opts.BaseURL = flags.TrustBaseURL
+	}
+	if flags.TrustAPIKeyEnv != "" {
+		opts.APIKey = os.Getenv(flags.TrustAPIKeyEnv)
+	}
+	return opts
+}
+
+func parseTrustFailOn(spec string) []string {
+	if spec == "" {
+		return nil
+	}
+	var bands []string
+	for _, part := range strings.Split(spec, ",") {
+		if trimmed := strings.TrimSpace(strings.ToLower(part)); trimmed != "" {
+			bands = append(bands, trimmed)
+		}
+	}
+	return bands
 }
 
 func readVLMConfig(cfg config.AppConfig) vlm.Config {
